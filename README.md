@@ -37,7 +37,7 @@ This is a custom Home Assistant integration for **Juke Audio** multi-zone amplif
 3. Search for **Juke Audio** and select it.
 4. Enter your amplifier connection details:
 
-![Configuration Dialog]<img width="601" height="673" alt="273409788-83496091-4b02-4bab-988f-0915619d216f" src="https://github.com/user-attachments/assets/327efc5c-113b-458b-8683-216e158f5399" />
+<img width="601" height="673" alt="273409788-83496091-4b02-4bab-988f-0915619d216f" src="https://github.com/user-attachments/assets/327efc5c-113b-458b-8683-216e158f5399" />
 
 ### Configuration Parameters
 
