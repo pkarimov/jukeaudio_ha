@@ -1,3 +1,6 @@
+"""Media player platform for Juke Audio."""
+from __future__ import annotations
+
 from homeassistant.components.media_player import (
     MediaPlayerDeviceClass,
     MediaPlayerEntity,
@@ -5,303 +8,259 @@ from homeassistant.components.media_player import (
     MediaPlayerState,
     MediaType,
 )
-
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, LOGGER
-from .hub import JukeAudioHub, JukeAudioDevice
+from . import JukeConfigEntry, JukeUpdateCoordinator
+from .const import LOGGER
+from .hub import JukeAudioDevice
+
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: JukeConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Setup the config entry for my device."""
+    """Set up Juke Audio media players from a config entry."""
+    hub = config_entry.runtime_data.hub
+    coordinator = config_entry.runtime_data.coordinator
 
-    hub: JukeAudioHub = hass.data[DOMAIN][config_entry.entry_id]["hub"]
-    coordinator = hass.data[DOMAIN][config_entry.entry_id]["coordinator"]
-
-    entities = []    
-    for juke_id in hub.jukes:
-        juke = hub.jukes[juke_id]
-
-        # Add zone entities
+    entities: list[MediaPlayerEntity] = []
+    for juke in hub.jukes.values():
         for zone_id in juke.zones:
-            entities.append(
-                Zone(juke, coordinator, config_entry, zone_id)
-            )
+            entities.append(Zone(juke, coordinator, config_entry, zone_id))
 
-        # Add input entities    
-        for input_id in juke.inputs:
-            input = juke.inputs[input_id]
-            if input["input_class"] == 0:
-                entities.append(
-                    InputMediaPlayer(juke, coordinator, config_entry, input_id)
-                )
+        for input_id, input_data in juke.inputs.items():
+            if input_data.get("input_class") == 0:
+                entities.append(InputMediaPlayer(juke, coordinator, config_entry, input_id))
+
     if entities:
         async_add_entities(entities)
 
 
-class JukeAudioMediaPlayerBase(CoordinatorEntity, MediaPlayerEntity):
-    """Base class for our zone media players"""
+class JukeAudioMediaPlayerBase(CoordinatorEntity[JukeUpdateCoordinator], MediaPlayerEntity):
+    """Base class for Juke Audio media players."""
 
     _attr_has_entity_name = True
 
-    def __init__(self, juke: JukeAudioDevice, coordinator, config_entry) -> None:
-        """Initialize the sensor."""
-        super().__init__(
-            coordinator,
-        )
+    def __init__(
+        self,
+        juke: JukeAudioDevice,
+        coordinator: JukeUpdateCoordinator,
+        config_entry: JukeConfigEntry,
+    ) -> None:
+        """Initialize the media player."""
+        super().__init__(coordinator)
         self._juke = juke
         self._config_entry = config_entry
 
     @property
     def device_info(self) -> DeviceInfo:
+        """Return device info."""
         return self._juke.device_info
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self.async_write_ha_state()
 
 
 class Zone(JukeAudioMediaPlayerBase):
-    """Zone media player"""
+    """Zone media player."""
 
-    device_class = MediaPlayerDeviceClass.SPEAKER
+    _attr_device_class = MediaPlayerDeviceClass.SPEAKER
+    _attr_media_content_type = MediaType.MUSIC
+    _attr_supported_features = (
+        MediaPlayerEntityFeature.SELECT_SOURCE | MediaPlayerEntityFeature.VOLUME_SET
+    )
 
-    def __init__(self, juke: JukeAudioDevice, coordinator, config_entry, zone_id) -> None:
-        """Initialize the sensor."""
+    def __init__(
+        self,
+        juke: JukeAudioDevice,
+        coordinator: JukeUpdateCoordinator,
+        config_entry: JukeConfigEntry,
+        zone_id: str,
+    ) -> None:
+        """Initialize the zone media player."""
         super().__init__(juke, coordinator, config_entry)
         self._zone_id = zone_id
+        self._attr_unique_id = f"zone_{zone_id}"
 
     @property
-    def unique_id(self) -> str:
-        return f"zone_{self._zone_id}"
+    def available(self) -> bool:
+        """Return True if zone data is present."""
+        return super().available and self._zone_id in self._juke.zones
 
     @property
     def name(self) -> str:
-        return f'{self._juke.zones[self._zone_id]["name"]} Zone'
+        """Return the name of the zone."""
+        zone_name = self._juke.zones[self._zone_id].get("name", self._zone_id)
+        return f"{zone_name} Zone"
 
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, object]:
         """Return additional attributes for the zone."""
-        attributes = {}
-        
+        attributes: dict[str, object] = {}
         zone_data = self._juke.zones[self._zone_id]
-        
-        # Add warning messages as attributes if present
-        if "warnings" in zone_data and zone_data["warnings"]:
-            attributes["warnings"] = zone_data["warnings"]
-            attributes["warning_count"] = len(zone_data["warnings"])
-            
+        warnings = zone_data.get("warnings")
+        if warnings:
+            attributes["warnings"] = warnings
+            attributes["warning_count"] = len(warnings)
         return attributes
-    
+
     @property
-    def state(self) -> MediaPlayerState | None:
+    def state(self) -> MediaPlayerState:
         """State of the player."""
-        # Check if there's an active input for this zone
         zone_data = self._juke.zones[self._zone_id]
-        
-        # If zone has an active_input that's not None, it's playing
-        if "active_input" in zone_data and zone_data["active_input"] is not None:
+        if zone_data.get("active_input"):
             return MediaPlayerState.PLAYING
-        
-        # No active input but zone is on
         if zone_data.get("enabled", True):
             return MediaPlayerState.ON
-            
-        # Zone is disabled
         return MediaPlayerState.OFF
-        
+
     @property
     def media_title(self) -> str | None:
         """Title of current playing media."""
         zone_data = self._juke.zones[self._zone_id]
-        
-        # Only provide title if we're playing
-        if "active_input" in zone_data and zone_data["active_input"] is not None:
-            active_input_id = zone_data["active_input"]
-            
-            # Get the name of the active input
-            if active_input_id in self._juke.inputs:
-                input_data = self._juke.inputs[active_input_id]
-                
-                # Only use input name if input class is 0
-                if input_data.get("input_class") == 0:
-                    input_name = input_data.get("name")
-                    if input_name:
-                        return f"Playing from {input_name}"
-                
-                # If we can't use the name, fall back to type
-                input_type = input_data.get("input_type", "Unknown")
-                return f"Playing from {input_type}"
-                
+        active_input_id = zone_data.get("active_input")
+        if active_input_id and active_input_id in self._juke.inputs:
+            input_data = self._juke.inputs[active_input_id]
+            if input_data.get("input_class") == 0:
+                input_name = input_data.get("name")
+                if input_name:
+                    return f"Playing from {input_name}"
+            input_type = input_data.get("input_type", "Unknown")
+            return f"Playing from {input_type}"
         return None
-    
-    @property
-    def media_artist(self) -> str | None:
-        """Artist of current playing media."""
-        # If there's additional metadata available from the active input
-        # you could return it here
-        return None
-    
-    @property 
-    def icon(self) -> str | None:
-        zone_data = self._juke.zones[self._zone_id]
-        
-        # Show warning icon if there are warnings
-        if "warnings" in zone_data and zone_data["warnings"]:
-            return "mdi:speaker-message"
-        
-        """Return dynamic icon based on playing state."""
-        if self.state == MediaPlayerState.PLAYING:
-            return "mdi:speaker-play"
-        elif self.state == MediaPlayerState.ON:
-            return "mdi:speaker"
-        else:
-            return "mdi:speaker-off"
 
     @property
-    def supported_features(self) -> MediaPlayerEntityFeature:
-        """Flag media player features that are supported."""
-        return (
-            MediaPlayerEntityFeature.SELECT_SOURCE
-            | MediaPlayerEntityFeature.VOLUME_SET
-        )
+    def icon(self) -> str:
+        """Return dynamic icon based on state and warnings."""
+        zone_data = self._juke.zones[self._zone_id]
+        if zone_data.get("warnings"):
+            return "mdi:speaker-message"
+        if self.state == MediaPlayerState.PLAYING:
+            return "mdi:speaker-play"
+        if self.state == MediaPlayerState.ON:
+            return "mdi:speaker"
+        return "mdi:speaker-off"
 
     @property
     def volume_level(self) -> float | None:
         """Volume level of the media player (0..1)."""
-        return float(self._juke.zones[self._zone_id]["volume"]) / 100.0
+        vol = self._juke.zones[self._zone_id].get("volume")
+        if vol is None:
+            return None
+        return float(vol) / 100.0
 
     @property
     def source_list(self) -> list[str]:
         """List of available input sources."""
         sources = ["None"]
-
-        for i in self._juke.hub.group_inputs:
-                input = self._juke.hub.group_inputs[i]
-                if input.get("enabled", True):
-                    sources.append(input["name"])
-
+        for input_data in self._juke.hub.group_inputs.values():
+            if input_data.get("enabled", True) and input_data.get("name"):
+                sources.append(input_data["name"])
         return sources
 
     @property
     def source(self) -> str:
-        """Currently selected input source"""
-        zone_inputs = self._juke.zones[self._zone_id]["input"]
-
+        """Currently selected input source."""
+        zone_inputs = self._juke.zones[self._zone_id].get("input") or []
         for input_id in zone_inputs:
             if input_id in self._juke.hub.group_inputs:
-                return self._juke.hub.group_inputs[input_id]["name"]
-
+                return self._juke.hub.group_inputs[input_id].get("name", "None")
         return "None"
 
-    @property
-    def media_content_type(self):
-        """Content type of current playing media."""
-        return MediaType.MUSIC
-
-    async def async_set_volume_level(self, volume):
+    async def async_set_volume_level(self, volume: float) -> None:
         """Set volume level, range 0..1."""
         LOGGER.debug("Setting volume to %s for zone %s", volume, self._zone_id)
-        await self._juke.hub.set_zone_volume(self._zone_id, int(volume*100))
-        await self.async_update()
+        await self._juke.hub.set_zone_volume(self._zone_id, round(volume * 100))
+        await self.coordinator.async_request_refresh()
 
-    async def async_select_source(self, source: str):
+    async def async_select_source(self, source: str) -> None:
         """Select input source."""
-
         input_id = None
-
-        for i in self._juke.hub.group_inputs:
-            input = self._juke.hub.group_inputs[i]
-            if input["name"] == source:
-                input_id = i
+        for cid, input_data in self._juke.hub.group_inputs.items():
+            if input_data.get("name") == source:
+                input_id = cid
                 break
-
 
         LOGGER.debug("Setting input to %s for zone %s", input_id, self._zone_id)
         await self._juke.hub.set_zone_input(self._zone_id, input_id)
-        await self.async_update()
+        await self.coordinator.async_request_refresh()
 
 
 class InputMediaPlayer(JukeAudioMediaPlayerBase):
-    """Input media player"""
-    
-    device_class = MediaPlayerDeviceClass.RECEIVER
-    
-    def __init__(self, juke: JukeAudioDevice, coordinator, config_entry, input_id) -> None:
+    """Input media player."""
+
+    _attr_device_class = MediaPlayerDeviceClass.RECEIVER
+
+    def __init__(
+        self,
+        juke: JukeAudioDevice,
+        coordinator: JukeUpdateCoordinator,
+        config_entry: JukeConfigEntry,
+        input_id: str,
+    ) -> None:
         """Initialize the input media player."""
         super().__init__(juke, coordinator, config_entry)
         self._input_id = input_id
-    
+        self._attr_unique_id = f"input_{input_id}"
+
     @property
-    def unique_id(self) -> str:
-        return f"input_{self._input_id}"
-    
+    def available(self) -> bool:
+        """Return True if input data is present."""
+        return super().available and self._input_id in self._juke.inputs
+
     @property
     def name(self) -> str:
-        return f"{self._juke.inputs[self._input_id]['name']} Input"
-    
+        """Return the name of the input."""
+        input_name = self._juke.inputs[self._input_id].get("name", self._input_id)
+        return f"{input_name} Input"
+
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
         """Flag media player features that are supported."""
-        features = MediaPlayerEntityFeature.SELECT_SOURCE | MediaPlayerEntityFeature.TURN_ON | MediaPlayerEntityFeature.TURN_OFF
-        
-        # Only add volume control if volume exists for this input
+        features = (
+            MediaPlayerEntityFeature.SELECT_SOURCE
+            | MediaPlayerEntityFeature.TURN_ON
+            | MediaPlayerEntityFeature.TURN_OFF
+        )
         input_data = self._juke.inputs[self._input_id]
-        if "volume" in input_data and input_data["volume"] is not None:
+        if input_data.get("volume") is not None:
             features |= MediaPlayerEntityFeature.VOLUME_SET
-            
         return features
-    
+
     @property
-    def state(self) -> MediaPlayerState | None:
+    def state(self) -> MediaPlayerState:
         """State of the player."""
         input_data = self._juke.inputs[self._input_id]
-        # Check if input is enabled, defaulting to True if not present
-        if input_data.get("enabled", True):
-            return MediaPlayerState.ON
-        else:
-            return MediaPlayerState.OFF
-    
+        return MediaPlayerState.ON if input_data.get("enabled", True) else MediaPlayerState.OFF
+
     @property
     def volume_level(self) -> float | None:
         """Volume level of the media player (0..1)."""
-        input_data = self._juke.inputs[self._input_id]
-        if "volume" in input_data and input_data["volume"] is not None:
-            return float(input_data["volume"]) / 100.0
+        vol = self._juke.inputs[self._input_id].get("volume")
+        if vol is not None:
+            return float(vol) / 100.0
         return None
-    
+
     @property
-    def source(self) -> str:
+    def source(self) -> str | None:
         """Currently selected input type."""
-        return self._juke.inputs[self._input_id]["input_type"]
-    
+        return self._juke.inputs[self._input_id].get("input_type")
+
     @property
     def source_list(self) -> list[str]:
         """List of available input types."""
-        available_types = self._juke.inputs[self._input_id]["available_types"]
-        
-        # Get current source by using the source property
+        available_types = list(self._juke.inputs[self._input_id].get("available_types") or [])
         current_source = self.source
-        
-        # Add current source if not already in the list
         if current_source and current_source not in available_types:
-            return available_types + [current_source]
-        
+            available_types.append(current_source)
         return available_types
-    
+
     @property
-    def icon(self):
+    def icon(self) -> str:
         """Return dynamic icon based on input type."""
-        input_type = self.source
-        
-        # Map input types to appropriate icons
         icon_map = {
             "Airplay2": "mdi:cast-audio-variant",
             "DLNA": "mdi:cast-audio",
@@ -310,32 +269,30 @@ class InputMediaPlayer(JukeAudioMediaPlayerBase):
             "USB-2": "mdi:usb",
             "Bluetooth": "mdi:bluetooth-audio",
             "RCA": "mdi:audio-input-rca",
-            "Optical": "mdi:laser-pointer"
+            "Optical": "mdi:laser-pointer",
         }
-        
-        # Return the mapped icon or a default
-        return icon_map.get(input_type, "mdi:music-box")
-    
-    async def async_set_volume_level(self, volume):
+        return icon_map.get(self.source or "", "mdi:music-box")
+
+    async def async_set_volume_level(self, volume: float) -> None:
         """Set volume level, range 0..1."""
         LOGGER.debug("Setting volume to %s for input %s", volume, self._input_id)
-        await self._juke.hub.set_input_volume(self._input_id, int(volume*100))
-        await self.async_update()
-    
-    async def async_select_source(self, source: str):
+        await self._juke.hub.set_input_volume(self._input_id, round(volume * 100))
+        await self.coordinator.async_request_refresh()
+
+    async def async_select_source(self, source: str) -> None:
         """Select input type."""
         LOGGER.debug("Setting input type to %s for input %s", source, self._input_id)
         await self._juke.hub.set_input_type(self._input_id, source)
-        await self.async_update()
-    
+        await self.coordinator.async_request_refresh()
+
     async def async_turn_on(self) -> None:
         """Turn the input on (enable it)."""
         LOGGER.debug("Enabling input %s", self._input_id)
         await self._juke.hub.set_input_enabled(self._input_id, True)
-        await self.async_update()
-    
+        await self.coordinator.async_request_refresh()
+
     async def async_turn_off(self) -> None:
         """Turn the input off (disable it)."""
         LOGGER.debug("Disabling input %s", self._input_id)
         await self._juke.hub.set_input_enabled(self._input_id, False)
-        await self.async_update()
+        await self.coordinator.async_request_refresh()

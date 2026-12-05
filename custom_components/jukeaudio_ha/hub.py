@@ -1,14 +1,27 @@
-"""Hub for Juke Audio"""
+"""Hub for Juke Audio."""
+from __future__ import annotations
+
+from typing import Any
+
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity import DeviceInfo
 
-from jukeaudio.jukeaudio_v3 import JukeAudioClientV3
-
+from .api import JukeAudioClientV3
 from .const import DOMAIN, LOGGER
+from .exceptions import UnexpectedException
+
+
+def _extract_device_id(entity_id: str) -> str:
+    """Extract device_id prefix from zone_id or input_id."""
+    parts = entity_id.split("-")
+    if len(parts) >= 2:
+        return f"{parts[0]}-{parts[1]}"
+    return entity_id
 
 
 class JukeAudioHub:
-    """Hub class for Juke Audio"""
+    """Hub class for Juke Audio."""
 
     def __init__(
         self,
@@ -21,180 +34,148 @@ class JukeAudioHub:
         self._ip_address = ip_address
         self._username = username
         self._password = password
-        self.jukes = {}
-        self.group_inputs = {}
-        self.client = None
-        self._server_device_id = None
+        self.jukes: dict[str, JukeAudioDevice] = {}
+        self.group_inputs: dict[str, dict[str, Any]] = {}
+        self.client: JukeAudioClientV3 | None = None
+        self._server_device_id: str | None = None
 
     async def verify_connection(self) -> bool:
         """Test if we can connect to the host."""
-        client = JukeAudioClientV3()
+        session = async_get_clientsession(self._hass)
+        client = JukeAudioClientV3(session)
         if await client.can_connect_to_juke(self._ip_address):
             self.client = client
             return True
-        else:
-            return False
+        return False
 
-    async def get_devices(self):
+    async def get_devices(self) -> list[str]:
         """Test if we can authenticate to the host."""
+        assert self.client is not None
         return await self.client.get_devices(self._ip_address, self._username, self._password)
 
-    async def initialize(self):
-        """Initialize hub"""
+    async def initialize(self) -> None:
+        """Initialize hub."""
+        assert self.client is not None
         self._server_device_id = await self.client.get_server_device_id(
-            self._ip_address, self._username, self._password)
-
-    async def get_connection_info(self):
-        """Get connection info"""
-        return await self.client.get_device_connection_info(
-            self._ip_address, self._username, self._password, self._server_device_id
-        )
-
-    async def _get_devices_info(self):
-        """Get devices info"""
-        return await self.client.get_devices_info(
             self._ip_address, self._username, self._password
         )
 
-    async def _get_zones_ids(self):
-        """Get zones"""
-        zones = await self.client.get_zones(self._ip_address, self._username, self._password)
-        return zones["zone_ids"]
-    
-    async def _get_zones_info(self):
-        """Get zones"""
-        zones = await self.client.get_zones_info(self._ip_address, self._username, self._password)
-        return zones
-
-    async def _get_zone_config(self, zone_id: str):
-        """Get zone config"""
-        return await self.client.get_zone_config(
-            self._ip_address, self._username, self._password, zone_id
-        )
-
-    async def set_zone_input(self, zone_id: str, input):
-        """Set zone inputs"""
+    async def set_zone_input(self, zone_id: str, input_id: str | None) -> str:
+        """Set zone input."""
+        assert self.client is not None
         return await self.client.set_zone_input(
-            self._ip_address, self._username, self._password, zone_id, input
+            self._ip_address, self._username, self._password, zone_id, input_id
         )
-    
-    async def set_zone_volume(self,zone_id: str, volume: int):
-        """Set zone volume"""
+
+    async def set_zone_volume(self, zone_id: str, volume: int) -> str:
+        """Set zone volume."""
+        assert self.client is not None
         return await self.client.set_zone_volume(
             self._ip_address, self._username, self._password, zone_id, volume
         )
 
-    async def _get_input_ids(self):
-        """Get inputs"""
-        inputs = await self.client.get_inputs(self._ip_address, self._username, self._password)
-        return inputs["input_ids"]
-    
-    async def _get_input_info(self):
-        """Get inputs"""
-        inputs = await self.client.get_inputs_info(self._ip_address, self._username, self._password)
-        return inputs
-
-    async def _get_input_config(self, input_id: str):
-        """Get input config"""
-        return await self.client.get_input_config(
-            self._ip_address, self._username, self._password, input_id
-        )
-
-    async def _get_available_inputs(self, input_id: str):
-        """Get available inputs"""
-        return await self.client.get_available_inputs(
-            self._ip_address, self._username, self._password, input_id
-        )
-    
-    async def set_input_type(self, input_id: str, type: str):
-        """Set input type"""
+    async def set_input_type(self, input_id: str, input_type: str) -> str:
+        """Set input type."""
+        assert self.client is not None
         return await self.client.set_input_type(
-            self._ip_address, self._username, self._password, input_id, type
+            self._ip_address, self._username, self._password, input_id, input_type
         )
 
-    async def set_input_volume(self, input_id: str, volume: int):
+    async def set_input_volume(self, input_id: str, volume: int) -> str:
         """Set the volume for a specific input (0-100)."""
+        assert self.client is not None
         return await self.client.set_input_volume(
             self._ip_address, self._username, self._password, input_id, volume
         )
 
-    async def set_input_enabled(self, input_id: str, enabled: bool):
+    async def set_input_enabled(self, input_id: str, enabled: bool) -> str:
         """Enable or disable a specific input."""
+        assert self.client is not None
         return await self.client.enable_input(
             self._ip_address, self._username, self._password, input_id, enabled
-        )   
+        )
 
-    async def fetch_data(self):
+    async def fetch_data(self) -> None:
+        """Fetch latest state from Juke API."""
         if self.client is None:
-            can_connect = await self.verify_connection()
-            if not can_connect:
-                LOGGER.error("Could not connect to Juke Audio")
-                return
+            if not await self.verify_connection():
+                raise UnexpectedException("Could not connect to Juke Audio")
 
-        return await self._fetch_data_v3()
+        assert self.client is not None
+        devices = await self.client.get_devices_info(self._ip_address, self._username, self._password)
+        zones = await self.client.get_zones_info(self._ip_address, self._username, self._password)
+        inputs = await self.client.get_inputs_info(self._ip_address, self._username, self._password)
 
-    async def _fetch_data_v3(self):
-        """Get the data from Juke"""
-        devices = await self._get_devices_info()
         LOGGER.debug("Juke devices info: %s", devices)
-
-        for device in devices:
-            if self.jukes.get(device["device_id"]) is None:
-                self.jukes[device["device_id"]] = JukeAudioDevice(self)
-                LOGGER.debug("Initialized JukeAudioDevice for %s", device["device_id"])
-            
-            self.jukes[device["device_id"]].update(device)
-
-        zones = await self._get_zones_info()
         LOGGER.debug("Juke zone info: %s", zones)
-
-        for z in zones:
-            zone_id_parts = z["zone_id"].split("-")
-            zone_device_id = zone_id_parts[0]+"-"+zone_id_parts[1]
-            if self.jukes.get(zone_device_id) is not None:
-                juke = self.jukes[zone_device_id]
-                juke.zones[z["zone_id"]] = z
-
-        inputs = await self._get_input_info()
         LOGGER.debug("Juke input info: %s", inputs)
 
-        for i in inputs:
-            input_id_parts = i["input_id"].split("-")
-            input_device_id = input_id_parts[0]+"-"+input_id_parts[1]
-            if self.jukes.get(input_device_id) is not None:
-                juke = self.jukes[input_device_id]
-                juke.inputs[i["input_id"]] = i
+        for device in devices:
+            device_id = device.get("device_id")
+            if not device_id:
+                continue
+            if device_id not in self.jukes:
+                self.jukes[device_id] = JukeAudioDevice(self)
+                LOGGER.debug("Initialized JukeAudioDevice for %s", device_id)
+            self.jukes[device_id].update(device)
 
-            if i["input_class"] == 0:
-                self.group_inputs[i["input_id"]] = i
+        for z in zones:
+            zone_id = z.get("zone_id")
+            if not zone_id:
+                continue
+            zone_device_id = _extract_device_id(zone_id)
+            if zone_device_id in self.jukes:
+                self.jukes[zone_device_id].zones[zone_id] = z
+
+        new_group_inputs: dict[str, dict[str, Any]] = {}
+        for i in inputs:
+            input_id = i.get("input_id")
+            if not input_id:
+                continue
+            input_device_id = _extract_device_id(input_id)
+            if input_device_id in self.jukes:
+                self.jukes[input_device_id].inputs[input_id] = i
+
+            if i.get("input_class") == 0:
+                new_group_inputs[input_id] = i
+
+        self.group_inputs = new_group_inputs
+
 
 class JukeAudioDevice:
-    """HA device for Juke Audio"""
-
-    def update(self, device_info) -> None:
-        """Update device information"""
-        self._device_id = device_info["device_id"]
-        self.config = device_info["config"]
-        self.connection_info = device_info["connection"]
-        self.device_metrics = device_info["metrics"]
-        self.device_attributes = device_info["attributes"]
-        self.uid_base = self.device_attributes["serial_number"]
-        self.zones = {}
-        self.inputs = {}
+    """HA device for Juke Audio."""
 
     def __init__(self, hub: JukeAudioHub) -> None:
         self.hub = hub
+        self._device_id: str = ""
+        self.config: dict[str, Any] = {}
+        self.connection_info: dict[str, Any] | None = None
+        self.device_metrics: dict[str, Any] | None = None
+        self.device_attributes: dict[str, Any] = {}
+        self.uid_base: str = ""
+        self.zones: dict[str, dict[str, Any]] = {}
+        self.inputs: dict[str, dict[str, Any]] = {}
+
+    def update(self, device_info: dict[str, Any]) -> None:
+        """Update device information."""
+        self._device_id = device_info.get("device_id", self._device_id)
+        self.config = device_info.get("config") or {}
+        self.connection_info = device_info.get("connection")
+        self.device_metrics = device_info.get("metrics")
+        self.device_attributes = device_info.get("attributes") or {}
+        self.uid_base = self.device_attributes.get("serial_number", self._device_id)
+        self.zones = {}
+        self.inputs = {}
 
     @property
     def device_info(self) -> DeviceInfo:
-        """Return device info"""
-        name = self.config["name"]
-        if name is None or name == "":
-            name = self._device_id
+        """Return device info."""
+        name = self.config.get("name") or self._device_id
+        serial = self.device_attributes.get("serial_number", self._device_id)
 
-        return {
-            "identifiers": {(DOMAIN, f"{self.device_attributes['serial_number']}")},
-            "name": name,
-            "manufacturer": "Juke Audio",
-            "sw_version": self.device_attributes["firmware_version"],
-        }
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{serial}")},
+            name=name,
+            manufacturer="Juke Audio",
+            sw_version=self.device_attributes.get("firmware_version"),
+        )
