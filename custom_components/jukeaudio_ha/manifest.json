@@ -1,6 +1,9 @@
 {
   "domain": "jukeaudio_ha",
   "name": "Juke Audio",
+  "categories": [
+    "media_entertainment.speakers_audio"
+  ],
   "codeowners": [
     "@ChrisColotti"
   ],
@@ -13,6 +16,6 @@
   "issue_tracker": "https://github.com/ChrisColotti/jukeaudio_ha/issues",
   "requirements": [],
   "ssdp": [],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "zeroconf": []
 }
