@@ -1,19 +1,21 @@
 {
   "domain": "jukeaudio_ha",
   "name": "Juke Audio",
+  "categories": [
+    "media_entertainment.speakers_audio"
+  ],
   "codeowners": [
-    "@pkarimov"
+    "@ChrisColotti"
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/pkarimov/jukeaudio_ha/blob/main/README.md",
+  "documentation": "https://github.com/ChrisColotti/jukeaudio_ha/blob/main/README.md",
   "homekit": {},
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/pkarimov/jukeaudio_ha/issues",
-  "loggers": ["jukeaudio"],
-  "requirements": ["jukeaudio==0.0.11"],
+  "issue_tracker": "https://github.com/ChrisColotti/jukeaudio_ha/issues",
+  "requirements": [],
   "ssdp": [],
-  "version": "0.0.10",
+  "version": "0.1.2",
   "zeroconf": []
 }

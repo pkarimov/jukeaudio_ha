@@ -1,218 +1,188 @@
-import logging
+"""Sensor platform for Juke Audio."""
+from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.components.sensor.const import SensorDeviceClass, SensorStateClass
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import (
-    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
-    UnitOfTime,
-    PERCENTAGE,
-)
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import PERCENTAGE, SIGNAL_STRENGTH_DECIBELS_MILLIWATT, UnitOfTime
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
-from .hub import JukeAudioHub, JukeAudioDevice
+from . import JukeConfigEntry, JukeUpdateCoordinator
+from .hub import JukeAudioDevice
 
-_LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: JukeConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Setup the config entry for my device."""
+    """Set up Juke Audio sensors from a config entry."""
+    hub = config_entry.runtime_data.hub
+    coordinator = config_entry.runtime_data.coordinator
 
-    hub: JukeAudioHub = hass.data[DOMAIN][config_entry.entry_id]["hub"]
-    coordinator = hass.data[DOMAIN][config_entry.entry_id]["coordinator"]
-
-    entities = []
-
-    for juke_id in hub.jukes:
-        juke = hub.jukes[juke_id]
-        entities.append(SignalStrength(juke, coordinator, config_entry))
-        entities.append(ConnectionType(juke, coordinator, config_entry))
-        entities.append(SSID(juke, coordinator, config_entry))
-        entities.append(Uptime(juke, coordinator, config_entry))
-        entities.append(CpuUsage(juke, coordinator, config_entry))
-        entities.append(DiskUsage(juke, coordinator, config_entry))
-        entities.append(RamUsage(juke, coordinator, config_entry))
+    entities: list[SensorEntity] = []
+    for juke in hub.jukes.values():
+        entities.extend(
+            [
+                SignalStrength(juke, coordinator, config_entry),
+                ConnectionType(juke, coordinator, config_entry),
+                SSID(juke, coordinator, config_entry),
+                Uptime(juke, coordinator, config_entry),
+                CpuUsage(juke, coordinator, config_entry),
+                DiskUsage(juke, coordinator, config_entry),
+                RamUsage(juke, coordinator, config_entry),
+            ]
+        )
 
     if entities:
         async_add_entities(entities)
 
 
-class JukeAudioSensorBase(CoordinatorEntity, SensorEntity):
-    """Base class for our sensors"""
+class JukeAudioSensorBase(CoordinatorEntity[JukeUpdateCoordinator], SensorEntity):
+    """Base class for Juke Audio sensors."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, juke: JukeAudioDevice, coordinator, config_entry) -> None:
+    def __init__(
+        self,
+        juke: JukeAudioDevice,
+        coordinator: JukeUpdateCoordinator,
+        config_entry: JukeConfigEntry,
+    ) -> None:
         """Initialize the sensor."""
-        super().__init__(
-            coordinator,
-        )
+        super().__init__(coordinator)
         self._juke = juke
         self._config_entry = config_entry
 
     @property
     def device_info(self) -> DeviceInfo:
+        """Return device info."""
         return self._juke.device_info
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self.async_write_ha_state()
 
 
 class SignalStrength(JukeAudioSensorBase):
-    """Signal Strenth sensor"""
+    """Signal Strength sensor."""
 
-    device_class = SensorDeviceClass.SIGNAL_STRENGTH
-    state_class = SensorStateClass.MEASUREMENT
-    native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
-    entity_category = EntityCategory.DIAGNOSTIC
-    icon = "mdi:signal"
+    _attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+    _attr_icon = "mdi:signal"
+    _attr_name = "Signal Strength"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_signal_strength"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_signal_strength"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> int | None:
         if self._juke.connection_info is None:
             return None
-        return self._juke.connection_info["signal_strength"]
-
-    @property
-    def name(self) -> str:
-        return "Signal Strength"
+        return self._juke.connection_info.get("signal_strength")
 
 
 class ConnectionType(JukeAudioSensorBase):
-    """Connection Type sensor"""
+    """Connection Type sensor."""
 
-    device_class = SensorDeviceClass.ENUM
-    entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["none", "wifi", "ethernet"]
+    _attr_name = "Connection Type"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_connection_type"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_connection_type"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> str | None:
         if self._juke.connection_info is None:
             return None
-        return self._juke.connection_info["type"]
-
-    @property
-    def name(self) -> str:
-        return "Connection Type"
+        return self._juke.connection_info.get("type")
 
 
 class SSID(JukeAudioSensorBase):
-    """SSID sensor"""
+    """SSID sensor."""
 
-    device_class = SensorDeviceClass.ENUM
-    entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "SSID"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_ssid"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_ssid"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> str | None:
         if self._juke.connection_info is None:
             return None
-        return self._juke.connection_info["ssid"]
-
-    @property
-    def name(self) -> str:
-        return "SSID"
+        return self._juke.connection_info.get("ssid")
 
 
 class Uptime(JukeAudioSensorBase):
-    """Uptime sensor"""
+    """Uptime sensor."""
 
-    device_class = SensorDeviceClass.DURATION
-    native_unit_of_measurement = UnitOfTime.SECONDS
-    entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_name = "Uptime"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_uptime"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_uptime"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> int | None:
         if self._juke.connection_info is None:
             return None
-        return self._juke.connection_info["uptime"]
-
-    @property
-    def name(self) -> str:
-        return "Uptime"
+        return self._juke.connection_info.get("uptime")
 
 
 class CpuUsage(JukeAudioSensorBase):
-    """CPU Usage sensor"""
+    """CPU Usage sensor."""
 
-    native_unit_of_measurement = PERCENTAGE
-    entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_name = "CPU Usage"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_cpu_usage"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_cpu_usage"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> int | None:
         if self._juke.device_metrics is None:
             return None
-        return self._juke.device_metrics["cpu_usage"]
-
-    @property
-    def name(self) -> str:
-        return "CPU Usage"
+        return self._juke.device_metrics.get("cpu_usage")
 
 
 class DiskUsage(JukeAudioSensorBase):
-    """Disk Usage sensor"""
+    """Disk Usage sensor."""
 
-    native_unit_of_measurement = PERCENTAGE
-    entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_name = "Disk Usage"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_disk_usage"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_disk_usage"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> int | None:
         if self._juke.device_metrics is None:
             return None
-        return self._juke.device_metrics["disk_usage"]
-
-    @property
-    def name(self) -> str:
-        return "Disk Usage"
+        return self._juke.device_metrics.get("disk_usage")
 
 
 class RamUsage(JukeAudioSensorBase):
-    """RAM Usage sensor"""
+    """RAM Usage sensor."""
 
-    native_unit_of_measurement = PERCENTAGE
-    entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_name = "RAM Usage"
+
+    def __init__(self, juke: JukeAudioDevice, coordinator: JukeUpdateCoordinator, config_entry: JukeConfigEntry) -> None:
+        super().__init__(juke, coordinator, config_entry)
+        self._attr_unique_id = f"{juke.uid_base}_ram_usage"
 
     @property
-    def unique_id(self) -> str:
-        return f"{self._juke.uid_base}_ram_usage"
-
-    @property
-    def native_value(self):
+    def native_value(self) -> int | None:
         if self._juke.device_metrics is None:
             return None
-        return self._juke.device_metrics["ram_usage"]
-
-    @property
-    def name(self) -> str:
-        return "RAM Usage"
+        return self._juke.device_metrics.get("ram_usage")
